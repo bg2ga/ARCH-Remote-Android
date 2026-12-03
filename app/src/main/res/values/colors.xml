@@ -1,0 +1,9 @@
+<resources>
+    <color name="arch_bg">#081424</color>
+    <color name="arch_surface">#121A20</color>
+    <color name="arch_surface_hi">#18242B</color>
+    <color name="arch_teal">#2DD4BF</color>
+    <color name="arch_gold">#E7B65A</color>
+    <color name="arch_text">#EAF2F4</color>
+    <color name="arch_muted">#8FA3AA</color>
+</resources>

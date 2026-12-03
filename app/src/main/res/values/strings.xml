@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">ARCH远程</string>
+    <string name="accessibility_service_label">ARCH远程手机协助</string>
+    <string name="accessibility_service_description">仅在用户明确允许的远程协助会话中执行点击、滑动和文字输入。</string>
+</resources>
