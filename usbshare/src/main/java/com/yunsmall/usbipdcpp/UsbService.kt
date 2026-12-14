@@ -169,6 +169,11 @@ class UsbService : Service() {
             _state.update { it.copy(nativeReady = ready) }
             if (!ready) {
                 Log.e(TAG, "Native initialization failed, USB/IP features unavailable")
+            } else {
+                val settings = AppSettings(this@UsbService)
+                if (settings.usbServerDesired) {
+                    startServer(settings.usbServerPort)
+                }
             }
         }
 
@@ -348,6 +353,8 @@ class UsbService : Service() {
         }
         if (startedOk) {
             val settings = AppSettings(this)
+            settings.usbServerDesired = true
+            settings.usbServerPort = state.value.port
             if (settings.relayAutoConnect) {
                 connectRelay(settings.relayConfig())
             }
@@ -356,6 +363,7 @@ class UsbService : Service() {
     }
 
     suspend fun stopServer() {
+        AppSettings(this).usbServerDesired = false
         disconnectRelay()
         // 同 startServer/bindDevice：销毁开始后拒绝（见 destroying 声明处）——
         // 清理线程负责停服务器与释放全部资源，此时的停止只会与清理流程重复

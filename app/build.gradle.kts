@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
@@ -11,8 +11,8 @@ android {
         applicationId = "cn.arch.remote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 36
-        versionName = "2.4.68"
+        versionCode = 240081
+        versionName = "2.4.81"
     }
 
     val keystorePath = System.getenv("KEYSTORE_PATH")

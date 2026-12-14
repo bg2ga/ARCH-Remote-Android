@@ -14,6 +14,7 @@ import io.livekit.android.LiveKit
 import io.livekit.android.RoomOptions
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,12 @@ class ArchAssistService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var room: Room? = null
     private var eventJob: Job? = null
+    private var reconnectJob: Job? = null
     private var activeSession = ""
+    private var liveUrl = ""
+    private var liveToken = ""
+    private var projectionDataRef: Intent? = null
+    private var stopping = false
     private var scopes = JSONObject()
     private var api: ArchApi? = null
     private var heartbeatJob: Job? = null
@@ -64,35 +70,91 @@ class ArchAssistService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            stopping = true
             stopAssistance("用户已停止共享")
             return START_NOT_STICKY
         }
         startForegroundCompat("正在检查协助参数")
         val url = intent?.getStringExtra(EXTRA_URL).orEmpty()
         val token = intent?.getStringExtra(EXTRA_TOKEN).orEmpty()
-        activeSession = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty()
-        scopes = try { JSONObject(intent?.getStringExtra(EXTRA_SCOPES).orEmpty()) } catch (_: Exception) { JSONObject() }
+        val nextSession = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty()
         val projectionData = projectionIntent(intent)
         if (url.isBlank() || token.isBlank() || projectionData == null) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(); return START_NOT_STICKY
         }
-        connectAndShare(url, token, projectionData)
+        if (nextSession == activeSession && (room != null || reconnectJob?.isActive == true)) return START_NOT_STICKY
+        stopping = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        discardRoom()
+        activeSession = nextSession
+        liveUrl = url
+        liveToken = token
+        projectionDataRef = projectionData
+        scopes = try { JSONObject(intent?.getStringExtra(EXTRA_SCOPES).orEmpty()) } catch (_: Exception) { JSONObject() }
+        connectAndShare()
         return START_NOT_STICKY
     }
 
-    private fun connectAndShare(url: String, token: String, projectionData: Intent) {
+    private fun connectAndShare() {
         scope.launch {
             try {
                 val value = LiveKit.create(applicationContext, RoomOptions(adaptiveStream = true, dynacast = true))
                 room = value
+                eventJob?.cancel()
                 eventJob = scope.launch { value.events.collect { event -> handleRoomEvent(event) } }
-                value.connect(url = url, token = token)
+                value.connect(url = liveUrl, token = liveToken)
+                val projectionData = projectionDataRef ?: throw IllegalStateException("缺少屏幕共享授权")
                 value.localParticipant.setScreenShareEnabled(true, ScreenCaptureParams(projectionData))
                 updateNotification("正在向已授权用户共享屏幕")
             } catch (error: Throwable) {
-                stopAssistance("屏幕共享连接失败")
+                discardRoom()
+                if (!stopping) scheduleReconnect("屏幕共享连接失败，正在重试")
             }
+        }
+    }
+
+    private fun scheduleReconnect(message: String) {
+        if (stopping || reconnectJob?.isActive == true || activeSession.isBlank()) return
+        updateNotification(message)
+        reconnectJob = scope.launch {
+            var backoff = 1_200L
+            for (attempt in 1..8) {
+                if (stopping) return@launch
+                delay(backoff)
+                backoff = (backoff * 1.7).toLong().coerceAtMost(12_000L)
+                try {
+                    val result = api?.refreshAndroidTargetToken(activeSession) ?: continue
+                    if (!result.ok()) {
+                        if (result.code in listOf(401, 403, 404, 410)) {
+                            stopAssistance("协助会话已结束")
+                            return@launch
+                        }
+                        continue
+                    }
+                    val json = result.json ?: continue
+                    liveUrl = json.optString("url", liveUrl)
+                    liveToken = json.optString("token", liveToken)
+                    if (liveUrl.isBlank() || liveToken.isBlank()) continue
+                    val value = room ?: LiveKit.create(applicationContext, RoomOptions(adaptiveStream = true, dynacast = true)).also {
+                        room = it
+                        eventJob?.cancel()
+                        eventJob = scope.launch { it.events.collect { event -> handleRoomEvent(event) } }
+                    }
+                    value.connect(url = liveUrl, token = liveToken)
+                    delay(450)
+                    if (value.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track == null) {
+                        val projectionData = projectionDataRef ?: throw IllegalStateException("缺少屏幕共享授权")
+                        value.localParticipant.setScreenShareEnabled(true, ScreenCaptureParams(projectionData))
+                    }
+                    updateNotification("正在向已授权用户共享屏幕")
+                    return@launch
+                } catch (_: Throwable) {
+                    discardRoom()
+                }
+            }
+            if (!stopping) stopAssistance("屏幕共享连接失败")
         }
     }
 
@@ -102,7 +164,7 @@ class ArchAssistService : Service() {
             return
         }
         if (event is RoomEvent.Disconnected) {
-            stopAssistance("协助连接已断开")
+            if (!stopping) scheduleReconnect("连接中断，正在自动恢复")
             return
         }
         if (event is RoomEvent.DataReceived) {
@@ -129,22 +191,36 @@ class ArchAssistService : Service() {
         else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
     }
 
+    private fun discardRoom() {
+        eventJob?.cancel()
+        eventJob = null
+        val current = room
+        room = null
+        if (current != null) {
+            try { current.disconnect() } catch (_: Throwable) { }
+            try { current.release() } catch (_: Throwable) { }
+        }
+    }
+
     private fun stopAssistance(reason: String) {
+        stopping = true
+        reconnectJob?.cancel()
+        reconnectJob = null
         val sessionId = activeSession
         if (sessionId.isNotBlank()) {
             Thread {
                 try { api?.closeAndroidTarget(sessionId) } catch (_: Exception) { }
             }.start()
         }
-        scope.launch {
-            try { room?.disconnect() } catch (_: Throwable) { }
-        }
-        eventJob?.cancel()
+        scope.launch { discardRoom() }
+        updateNotification(reason)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        stopping = true
+        reconnectJob?.cancel()
         heartbeatJob?.cancel()
         eventJob?.cancel()
         room = null

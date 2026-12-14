@@ -155,6 +155,7 @@ fun MainScreen(
     var relayPortText by rememberSaveable { mutableStateOf((relayConfigOverride?.port ?: appSettings.relayPort).toString()) }
     var relayToken by rememberSaveable { mutableStateOf(relayConfigOverride?.token ?: appSettings.relayToken) }
     var relayAutoConnect by rememberSaveable { mutableStateOf(relayConfigOverride?.autoConnect ?: appSettings.relayAutoConnect) }
+    var relayDeviceId by rememberSaveable { mutableStateOf(relayConfigOverride?.deviceId?.trim().orEmpty().ifBlank { appSettings.relayDeviceId }) }
     // 开关初值取持久化设置，变更即时写回
     var autoBindRemembered by rememberSaveable { mutableStateOf(appSettings.autoBindRememberedDevices) }
     // 本次插入周期内已尝试自动绑定的设备：权限被拒或绑定失败时不反复弹窗；
@@ -166,6 +167,11 @@ fun MainScreen(
     val currentUsbService by rememberUpdatedState(usbService)
     var autoRelayAttempted by remember { mutableStateOf(false) }
     LaunchedEffect(usbService, relayConfigOverride, serverRunning) {
+        val overrideDeviceId = relayConfigOverride?.deviceId?.trim().orEmpty()
+        if (overrideDeviceId.isNotBlank() && relayDeviceId != overrideDeviceId) {
+            relayDeviceId = overrideDeviceId
+            appSettings.relayDeviceId = overrideDeviceId
+        }
         if (!serverRunning) {
             autoRelayAttempted = false
         } else if (!autoRelayAttempted && relayConfigOverride != null && usbService != null) {
@@ -333,7 +339,7 @@ fun MainScreen(
     // Activity 重建但 Service 仍在运行时，恢复自动中继。
     LaunchedEffect(serverRunning, usbService) {
         if (serverRunning && usbService != null && relayAutoConnect && relayState.phase == RelayPhase.STOPPED) {
-            usbService.connectRelay(RelayConfig(relayCallsign.trim(), relayHost.trim().trimEnd('.'), relayPortText.toIntOrNull() ?: 3241, relayToken, true))
+            usbService.connectRelay(RelayConfig(relayCallsign.trim(), relayHost.trim().trimEnd('.'), relayPortText.toIntOrNull() ?: 3241, relayToken, true, relayDeviceId))
         }
     }
 
@@ -387,6 +393,7 @@ fun MainScreen(
                         val displayName = event.device.displayName(context)
                         Toast.makeText(context, context.getString(R.string.device_detached, displayName), Toast.LENGTH_SHORT).show()
                     }
+                    refreshDevices()
                 }
             }
         }
@@ -477,7 +484,8 @@ fun MainScreen(
                     appSettings.relayToken = relayToken
                     appSettings.relayAutoConnect = relayAutoConnect
                     val service = requireReadyService() ?: return@RelayControlPanel
-                    if (!service.connectRelay(RelayConfig(relayCallsign.trim(), relayHost.trim().trimEnd('.'), port, relayToken.trim(), relayAutoConnect))) {
+                    appSettings.relayDeviceId = relayDeviceId
+                    if (!service.connectRelay(RelayConfig(relayCallsign.trim(), relayHost.trim().trimEnd('.'), port, relayToken.trim(), relayAutoConnect, relayDeviceId))) {
                         Toast.makeText(context, context.getString(R.string.relay_start_usb_first), Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -630,7 +638,7 @@ fun MainScreen(
                     if (serverRunning && service != null) {
                         service.disconnectRelay()
                         val connected = service.connectRelay(
-                            RelayConfig(deviceName, relayHost, port, relayToken, relayAutoConnect)
+                            RelayConfig(deviceName, relayHost, port, relayToken, relayAutoConnect, relayDeviceId)
                         )
                         Toast.makeText(
                             context,

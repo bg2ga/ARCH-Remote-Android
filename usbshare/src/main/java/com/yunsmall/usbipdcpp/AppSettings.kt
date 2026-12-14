@@ -59,6 +59,26 @@ class AppSettings(context: Context) {
             prefs.edit().putBoolean(KEY_RELAY_AUTO_CONNECT, value).apply()
         }
 
+    /** 设备身份必须持久化，手动重连和进程重建后继续使用同一设备 ID。 */
+    var relayDeviceId: String
+        get() = prefs.getString(KEY_RELAY_DEVICE_ID, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_RELAY_DEVICE_ID, value.trim()).apply()
+        }
+
+    /** 用户启动过 USB 服务后，进程被系统回收并由 START_STICKY 重建时恢复服务。 */
+    var usbServerDesired: Boolean
+        get() = prefs.getBoolean(KEY_USB_SERVER_DESIRED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_USB_SERVER_DESIRED, value).apply()
+        }
+
+    var usbServerPort: Int
+        get() = prefs.getInt(KEY_USB_SERVER_PORT, 3240)
+        set(value) {
+            prefs.edit().putInt(KEY_USB_SERVER_PORT, value).apply()
+        }
+
     /** 稳定客户端 ID，用于 服务端区分设备；首次启动生成后不再变化。 */
     val relayClientId: String
         get() {
@@ -74,7 +94,8 @@ class AppSettings(context: Context) {
         host = normalizeHost(relayHost),
         port = relayPort,
         token = relayToken,
-        autoConnect = relayAutoConnect
+        autoConnect = relayAutoConnect,
+        deviceId = relayDeviceId
     )
 
     private fun normalizeHost(value: String): String =
@@ -95,6 +116,9 @@ class AppSettings(context: Context) {
         const val KEY_RELAY_TOKEN = "relay_token"
         const val KEY_RELAY_AUTO_CONNECT = "relay_auto_connect"
         const val KEY_RELAY_CLIENT_ID = "relay_client_id"
+        const val KEY_RELAY_DEVICE_ID = "relay_device_id"
+        const val KEY_USB_SERVER_DESIRED = "usb_server_desired"
+        const val KEY_USB_SERVER_PORT = "usb_server_port"
         const val DEFAULT_RELAY_CALLSIGN = "手机"
         const val DEFAULT_RELAY_HOST = "mlcia.cn"
         const val DEFAULT_RELAY_PORT = 3241

@@ -53,11 +53,6 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name=".CodexActivity"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
-        <activity
             android:name=".ArchUsbShareActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
@@ -94,11 +89,6 @@
                 android:resource="@xml/arch_accessibility_service" />
         </service>
 
-        <activity
-            android:name=".ChatActivity"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
         <provider
             android:name=".ApkProvider"
             android:authorities="${applicationId}.files"

@@ -27,6 +27,7 @@ import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.view.Window;
@@ -34,9 +35,12 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
@@ -67,6 +71,7 @@ public final class RemoteDesktopActivity extends Activity {
     private static final String REMOTE_HOST = "rd.mlcia.cn";
     private static final String HANDSHAKE_KEY = "archRemoteHandshake";
     private static final int REQUEST_REMOTE_FILE = 4107;
+    private BlobDownloadBridge blobDownloadBridge;
     private static final int BG = Color.rgb(8, 13, 17);
     private static final int SURFACE = Color.rgb(16, 24, 30);
     private static final int SURFACE_HI = Color.rgb(24, 36, 43);
@@ -106,6 +111,7 @@ public final class RemoteDesktopActivity extends Activity {
     private String deviceId = "";
     private String deviceName = "远程电脑";
     private boolean allowFiles = true;
+    private boolean filesCapability = true;
     private String handshake = "";
     private boolean closing;
     private boolean handshakeSent;
@@ -124,6 +130,7 @@ public final class RemoteDesktopActivity extends Activity {
     private boolean recoveringSession;
     private long backgroundedAt;
     private int resumeConnectionChecks;
+    private int connectionMisses;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -135,6 +142,7 @@ public final class RemoteDesktopActivity extends Activity {
         sessionId = intent == null ? "" : intent.getStringExtra("sessionId");
         deviceId = intent == null ? "" : clean(intent.getStringExtra("deviceId"), 120);
         allowFiles = intent == null || intent.getBooleanExtra("allowFiles", true);
+        filesCapability = (intent != null && intent.hasExtra("filesCapability")) ? intent.getBooleanExtra("filesCapability", false) : allowFiles;
         deviceName = intent == null ? "" : clean(intent.getStringExtra("deviceName"), 80);
         if (deviceName.isEmpty()) deviceName = "远程电脑";
         if (url == null || !isAllowedUrl(Uri.parse(url)) || !sessionId.matches("rse_[a-f0-9]{24}")) {
@@ -274,6 +282,10 @@ public final class RemoteDesktopActivity extends Activity {
         remoteFrame = new FrameLayout(this);
         remoteFrame.setBackgroundColor(Color.BLACK);
         webView = new WebView(this);
+        blobDownloadBridge = new BlobDownloadBridge(this, (name, ok, detail) -> runOnUiThread(() -> {
+            if (ok) Toast.makeText(this, "已保存到：" + (detail.isEmpty() ? "下载/ARCH远程/" + name : detail), Toast.LENGTH_LONG).show();
+            else Toast.makeText(this, "文件保存失败，请重试", Toast.LENGTH_LONG).show();
+        }));
         configureWebView(webView);
         remoteFrame.addView(webView, new FrameLayout.LayoutParams(MATCH, MATCH));
         buildConnectingOverlay();
@@ -289,6 +301,7 @@ public final class RemoteDesktopActivity extends Activity {
         fullscreenExit.setOnClickListener(v -> setImmersiveFullscreen(false));
         makeDraggable(fullscreenExit);
         protectFloatingGesture(fullscreenExit);
+        setupTopBarHandle();
         setupControlsToggle();
         setupOrientationToggle();
         setupKeyboardInput();
@@ -427,6 +440,9 @@ public final class RemoteDesktopActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
             @Override public void afterTextChanged(Editable editable) {
+                int composingStart = BaseInputConnection.getComposingSpanStart(editable);
+                int composingEnd = BaseInputConnection.getComposingSpanEnd(editable);
+                if (composingStart >= 0 && composingEnd >= 0 && composingStart != composingEnd) return;
                 String current = editable.toString();
                 int common = 0;
                 while (common < lastKeyboardText.length() && common < current.length()
@@ -579,7 +595,7 @@ public final class RemoteDesktopActivity extends Activity {
         addCompactAction(row1, "文字", this::showSendTextDialog);
         addCompactAction(row1, "组合键", this::showShortcutDialog);
         addCompactAction(row1, "剪贴板", () -> runRemote("archRemoteClipboard()"));
-        addCompactAction(row1, "文件", () -> { filesSurface = true; pageTitle.setText("文件传输 · " + deviceName); runRemote("archRemoteFiles()"); });
+        if (filesCapability) addCompactAction(row1, "文件", () -> { filesSurface = true; pageTitle.setText("文件传输 · " + deviceName); runRemote("archRemoteFiles()"); });
         addCompactAction(row1, "收起", () -> setActionDockExpanded(false));
         addCompactAction(row2, "结束", this::finish);
         addCompactAction(row2, "竖屏", () -> setRemoteOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
@@ -596,7 +612,7 @@ public final class RemoteDesktopActivity extends Activity {
         return panel;
     }
 
-    private void addCompactAction(LinearLayout row, String label, Runnable action) {
+    private TextView addCompactAction(LinearLayout row, String label, Runnable action) {
         TextView button = text(label, 9, TEXT);
         button.setGravity(Gravity.CENTER);
         button.setSingleLine(true);
@@ -609,6 +625,7 @@ public final class RemoteDesktopActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(36), 1f);
         params.setMargins(dp(2), dp(2), dp(2), dp(2));
         row.addView(button, params);
+        return button;
     }
 
     private void setRemoteOrientation(int orientation) {
@@ -763,7 +780,38 @@ public final class RemoteDesktopActivity extends Activity {
             }
             @Override public void onReceivedError(WebView current, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(current, request, error);
-                if (request.isForMainFrame()) showConnectionFailure("无法加载远程桌面，请检查网络后重试。");
+                if (request.isForMainFrame()) {
+                    pageReadyForPolling = false;
+                    recoveringSession = false;
+                    showConnectionFailure("无法加载远程桌面，请检查网络后重试。");
+                }
+            }
+            @Override public void onReceivedHttpError(WebView current, WebResourceRequest request, WebResourceResponse response) {
+                super.onReceivedHttpError(current, request, response);
+                if (request == null || !request.isForMainFrame()) return;
+                pageReadyForPolling = false;
+                recoveringSession = false;
+                int status = response == null ? 0 : response.getStatusCode();
+                String detail = status == 429 ? "请求过于频繁，请稍后点击重试。" : "服务器拒绝了远程会话（HTTP " + status + "），请重新发起连接。";
+                showConnectionFailure(detail);
+            }
+            @Override public boolean onRenderProcessGone(WebView current, RenderProcessGoneDetail detail) {
+                pageReadyForPolling = false;
+                recoveringSession = false;
+                connected = false;
+                if (webView != null) {
+                    try { webView.stopLoading(); } catch (Exception ignored) { }
+                    try { webView.destroy(); } catch (Exception ignored) { }
+                    webView = null;
+                }
+                recreateWebView();
+                if (!deviceId.isEmpty()) {
+                    showConnectionFailure("远程页面组件异常退出，正在自动恢复…");
+                    recoverWithNewSession();
+                } else {
+                    showConnectionFailure("远程页面组件异常退出，请返回后重新发起协助。");
+                }
+                return true;
             }
         });
         view.setWebChromeClient(new WebChromeClient() {
@@ -792,6 +840,43 @@ public final class RemoteDesktopActivity extends Activity {
                 }
             }
         });
+        view.addJavascriptInterface(blobDownloadBridge, "archDownloadBridge");
+        view.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            Uri parsed = Uri.parse(url == null ? "" : url);
+            boolean allowed = "blob".equalsIgnoreCase(parsed.getScheme()) || isAllowedUrl(parsed);
+            if (!allowed) {
+                Toast.makeText(RemoteDesktopActivity.this, "已阻止不受信任的下载地址", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String name = downloadFileName(contentDisposition, parsed);
+            if (webView != null) {
+                String authorization = blobDownloadBridge == null ? "" : blobDownloadBridge.prepare();
+                if (authorization.isEmpty()) {
+                    Toast.makeText(RemoteDesktopActivity.this, "已有文件正在下载，请稍候再试", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                String script = "(async()=>{const n=" + JSONObject.quote(name) + ",m=" + JSONObject.quote(mimeType == null ? "" : mimeType)
+                        + ",a=" + JSONObject.quote(authorization) + ",u=" + JSONObject.quote(url) + ";"
+                        + "if(!window.archDownloadBridge||!window.archDownloadBridge.begin(n,m,a)){window.archDownloadBridge&&window.archDownloadBridge.fail();return;}"
+                        + "try{const r=await fetch(u,{credentials:'include'});if(!r.ok)throw new Error('http');const rd=r.body.getReader();"
+                        + "while(true){const x=await rd.read();if(x.done)break;let s='';for(let i=0;i<x.value.length;i+=16384){s+=String.fromCharCode.apply(null,x.value.subarray(i,i+16384));}"
+                        + "if(!window.archDownloadBridge.writeBase64(btoa(s)))throw new Error('write');}window.archDownloadBridge.finish();}"
+                        + "catch(e){window.archDownloadBridge.fail();}})();";
+                webView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
+    private String downloadFileName(String contentDisposition, Uri uri) {
+        if (contentDisposition != null) {
+            java.util.regex.Matcher encoded = java.util.regex.Pattern.compile("filename\\*=UTF-8''([^;]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(contentDisposition);
+            if (encoded.find()) { try { return Uri.decode(encoded.group(1)).replaceAll("[\\/:*?\"<>|]", "_"); } catch (Exception ignored) { } }
+            java.util.regex.Matcher plain = java.util.regex.Pattern.compile("filename=\"?([^\";]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(contentDisposition);
+            if (plain.find()) return plain.group(1).replaceAll("[\\/:*?\"<>|]", "_");
+        }
+        String last = uri == null ? null : uri.getLastPathSegment();
+        if (last == null || last.trim().isEmpty()) last = "remote-file-" + System.currentTimeMillis();
+        return Uri.decode(last).replaceAll("[\\/:*?\"<>|]", "_");
     }
 
     private void handlePageReady(String url) {
@@ -828,13 +913,34 @@ public final class RemoteDesktopActivity extends Activity {
             int state = parseState(value);
             if (state == 3) {
                 connected = true;
+                connectionMisses = 0;
                 connectionFailed = false;
                 hasConnectedOnce = true;
                 connectionLabel.setText(filesSurface ? "文件通道已连接" : "已连接");
+                connectionLabel.setTextColor(MUTED);
                 pageTitle.setText(filesSurface ? "文件传输 · " + deviceName : deviceName);
                 connectingOverlay.setVisibility(View.GONE);
                 correctRemoteViewport();
                 logRemoteViewportMetrics();
+                if (pollTicks > 0 && pollTicks % 150 == 0 && !sessionId.isEmpty()) {
+                    final String currentSession = sessionId;
+                    io.execute(() -> {
+                        ArchApi api = new ArchApi(getApplicationContext());
+                        try { api.extendRemoteSession(currentSession); } catch (Exception ignored) { } finally { api.dispose(); }
+                    });
+                }
+            } else if (connected && hasConnectedOnce) {
+                connectionMisses++;
+                if (connectionMisses >= 3) {
+                    connectionMisses = 0;
+                    connected = false;
+                    connectionLabel.setText("连接中断，正在自动恢复");
+                    connectionLabel.setTextColor(DANGER);
+                    recoverWithNewSession();
+                    return;
+                }
+                connectionLabel.setText("连接中断，正在恢复");
+                connectionLabel.setTextColor(MUTED);
             } else if (!connectionFailed) {
                 if (pollTicks < 80) {
                     connectingOverlay.setVisibility(View.VISIBLE);
@@ -1009,6 +1115,7 @@ public final class RemoteDesktopActivity extends Activity {
                     .setItems(items, (dialog, which) -> {
                         int id = ids[Math.max(0, Math.min(ids.length - 1, which))];
                         Toast.makeText(this, "正在切换显示器并适配画面比例…", Toast.LENGTH_SHORT).show();
+                        viewportMode = "fit";
                         runRemote("archRemoteMonitorSelect(" + id + ")");
                         handler.postDelayed(() -> webView.evaluateJavascript("(window.archRemoteMonitorInfo ? window.archRemoteMonitorInfo() : null)", result -> {
                             JSONObject resultPayload = parseJsonObjectResult(result);
@@ -1065,6 +1172,21 @@ public final class RemoteDesktopActivity extends Activity {
         }
     }
 
+    private void recreateWebView() {
+        if (remoteFrame == null) return;
+        if (webView != null) {
+            try { remoteFrame.removeView(webView); } catch (Exception ignored) { }
+            try { webView.destroy(); } catch (Exception ignored) { }
+            webView = null;
+        }
+        WebView replacement = new WebView(this);
+        configureWebView(replacement);
+        webView = replacement;
+        remoteFrame.addView(replacement, 0, new FrameLayout.LayoutParams(MATCH, MATCH));
+        pageReadyForPolling = false;
+        handshakeSent = false;
+    }
+
     private void recoverWithNewSession() {
         if (recoveringSession || closing || isFinishing() || isDestroyed()) return;
         if (deviceId.isEmpty()) {
@@ -1074,40 +1196,63 @@ public final class RemoteDesktopActivity extends Activity {
         recoveringSession = true;
         connected = false;
         connectionFailed = false;
+        connectionMisses = 0;
         pollGeneration++;
         handler.removeCallbacksAndMessages(null);
         overlayRetry.setVisibility(View.GONE);
         overlayTitle.setText("正在恢复远程桌面");
         overlayTitle.setTextColor(TEXT);
-        overlayDetail.setText("手机会话已恢复，正在重新建立安全连接…");
+        overlayDetail.setText("连接已中断，正在重新建立安全会话…");
         connectingOverlay.setVisibility(View.VISIBLE);
         final String previousSessionId = sessionId;
         io.execute(() -> {
             ArchApi api = new ArchApi(getApplicationContext());
             try {
-                if (!previousSessionId.isEmpty()) {
-                    try { api.closeRemoteSession(previousSessionId); } catch (Exception ignored) { }
-                    Thread.sleep(2500L);
-                }
-                ArchApi.Result result = api.createRemoteSession(deviceId, allowFiles, false);
+                ArchApi.Result result = api.createRemoteSession(deviceId, allowFiles, false, filesSurface ? "files" : "desktop");
                 if (!result.ok()) throw new IllegalStateException(result.errorMessage);
                 JSONObject json = result.json == null ? new JSONObject() : result.json;
                 String url = json.optString("url", "");
                 String nextSessionId = json.optString("sessionId", "");
                 if (url.isEmpty() || nextSessionId.isEmpty()) throw new IllegalStateException("远程会话恢复失败");
+                if (!previousSessionId.isEmpty()) { try { api.closeRemoteSession(previousSessionId); } catch (Exception ignored) { } }
+                JSONArray capabilities = json.optJSONArray("capabilities");
+                boolean recoveredFilesCapability = false;
+                if (capabilities != null) for (int i = 0; i < capabilities.length(); i++) {
+                    if ("files".equalsIgnoreCase(capabilities.optString(i))) recoveredFilesCapability = true;
+                }
+                if (isFinishing() || isDestroyed()) {
+                    try { api.closeRemoteSession(nextSessionId); } catch (Exception ignored) { }
+                    return;
+                }
+                final boolean nextFilesCapability = recoveredFilesCapability;
                 runOnUiThread(() -> {
-                    closing = true;
-                    Intent intent = new Intent(this, RemoteDesktopActivity.class);
-                    intent.putExtra("url", url);
-                    intent.putExtra("sessionId", nextSessionId);
-                    intent.putExtra("deviceId", deviceId);
-                    intent.putExtra("deviceName", deviceName);
-                    intent.putExtra("allowFiles", allowFiles);
-                    startActivity(intent);
-                    finish();
+                    if (isFinishing() || isDestroyed() || webView == null) return;
+                    filesCapability = nextFilesCapability;
+                    sessionId = nextSessionId;
+                    handshake = randomToken();
+                    handshakeSent = false;
+                    pageReadyForPolling = false;
+                    pollTicks = 0;
+                    connected = false;
+                    connectionFailed = false;
+                    hasConnectedOnce = false;
+                    recoveringSession = false;
+                    overlayTitle.setText("正在恢复远程桌面");
+                    overlayTitle.setTextColor(TEXT);
+                    overlayDetail.setText("正在重新建立安全连接，请稍候…");
+                    overlayRetry.setVisibility(View.GONE);
+                    connectingOverlay.setVisibility(View.VISIBLE);
+                    try {
+                        CookieManager cookies = CookieManager.getInstance();
+                        cookies.removeAllCookies(done -> {
+                            cookies.flush();
+                            runOnUiThread(() -> { if (webView != null && !isFinishing() && !isDestroyed()) webView.loadUrl(url); });
+                        });
+                    } catch (Exception ignored) { webView.loadUrl(url); }
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     recoveringSession = false;
                     overlayTitle.setText("远程桌面连接已中断");
                     overlayTitle.setTextColor(DANGER);
@@ -1127,10 +1272,12 @@ public final class RemoteDesktopActivity extends Activity {
             if (!active || closing || recoveringSession) return;
             if (value != null && value.contains("1")) {
                 connected = true;
+                connectionMisses = 0;
                 hasConnectedOnce = true;
                 connectionLabel.setText(filesSurface ? "文件通道已连接" : "已连接");
                 connectionLabel.setTextColor(MUTED);
                 connectingOverlay.setVisibility(View.GONE);
+                startConnectionPolling();
                 return;
             }
             resumeConnectionChecks++;
@@ -1174,6 +1321,14 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (keyboardVisible || (keyboardInput != null && keyboardInput.hasFocus())) {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(keyboardInput.getWindowToken(), 0);
+            keyboardInput.clearFocus();
+            return;
+        }
+        if (actionDockExpanded) { setActionDockExpanded(false); return; }
+        if (immersiveFullscreen) { setImmersiveFullscreen(false); return; }
         finish();
     }
 
@@ -1197,6 +1352,7 @@ public final class RemoteDesktopActivity extends Activity {
             fileChooserCallback.onReceiveValue(null);
             fileChooserCallback = null;
         }
+        if (blobDownloadBridge != null) blobDownloadBridge.cancel();
         if (!closing) {
             closing = true;
             String id = sessionId;

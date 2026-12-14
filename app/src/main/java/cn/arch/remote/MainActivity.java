@@ -62,11 +62,9 @@ public final class MainActivity extends Activity {
     private JSONArray devices = new JSONArray();
     private FrameLayout body;
     private TextView devicesTab;
-    private TextView sessionsTab;
     private TextView accountTab;
     private int tab = 0;
     private String pendingPairCode = "";
-    private int chatListGeneration = 0;
 
     @Override protected void onResume() {
         super.onResume();
@@ -252,7 +250,7 @@ public final class MainActivity extends Activity {
         who.setContentDescription("打开账户中心");
         who.setClickable(true);
         who.setFocusable(true);
-        who.setOnClickListener(v -> switchTab(2));
+        who.setOnClickListener(v -> switchTab(1));
         header.addView(who, new LinearLayout.LayoutParams(dp(40), dp(40)));
         root.addView(header, new LinearLayout.LayoutParams(MATCH, WRAP));
 
@@ -260,11 +258,9 @@ public final class MainActivity extends Activity {
         LinearLayout nav = new LinearLayout(this); nav.setOrientation(LinearLayout.HORIZONTAL); nav.setGravity(Gravity.CENTER);
         nav.setPadding(dp(10), dp(7), dp(10), dp(7)); nav.setBackgroundColor(SURFACE);
         devicesTab = navButton("设备", R.drawable.ic_nav_devices);
-        sessionsTab = navButton("会话", R.drawable.ic_nav_sessions);
         accountTab = navButton("账户", R.drawable.ic_nav_account);
-        devicesTab.setOnClickListener(v -> switchTab(0)); sessionsTab.setOnClickListener(v -> switchTab(1)); accountTab.setOnClickListener(v -> switchTab(2));
+        devicesTab.setOnClickListener(v -> switchTab(0)); accountTab.setOnClickListener(v -> switchTab(1));
         nav.addView(devicesTab, new LinearLayout.LayoutParams(0, dp(58), 1f));
-        nav.addView(sessionsTab, new LinearLayout.LayoutParams(0, dp(58), 1f));
         nav.addView(accountTab, new LinearLayout.LayoutParams(0, dp(58), 1f));
         root.addView(nav, new LinearLayout.LayoutParams(MATCH, WRAP));
         screen.removeAllViews(); screen.addView(root, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -285,7 +281,7 @@ public final class MainActivity extends Activity {
     }
 
     private void selectNav() {
-        TextView[] tabs = {devicesTab, sessionsTab, accountTab};
+        TextView[] tabs = {devicesTab, accountTab};
         for (int i = 0; i < tabs.length; i++) {
             boolean on = i == tab;
             tabs[i].setTextColor(on ? TEAL : MUTED);
@@ -300,7 +296,6 @@ public final class MainActivity extends Activity {
     private void switchTab(int selected) {
         tab = selected; selectNav();
         if (selected == 0) loadDevices();
-        else if (selected == 1) renderSessions();
         else renderAccount();
     }
 
@@ -406,17 +401,6 @@ public final class MainActivity extends Activity {
         metrics.addView(infoRow("连接质量", "延迟 " + metric(device, "latencyMs", "ms") + " · 上行 " + rate(device.optInt("uploadKbps", -1)) + " · 下行 " + rate(device.optInt("downloadKbps", -1))));
         metrics.addView(infoRow("设备分组", device.optString("group", "默认分组")));
         page.addView(metrics, marginParams(16));
-        TextView chatTitle = text("AI 对话", 14, TEXT);
-        chatTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        page.addView(chatTitle, marginParams(18));
-        TextView chatHint = text("Codex 已接入；DeepSeek Harness 将沿用同一 AI 网关架构接入。AI 对话独立使用，不需要启动远程桌面。", 10, MUTED);
-        chatHint.setLineSpacing(dp(2), 1f);
-        page.addView(chatHint, marginParams(6));
-        TextView chat = button("打开 AI 对话", false); page.addView(chat, marginParams(10));
-        String chatDeviceId = device.optString("id", "");
-        chat.setEnabled(!chatDeviceId.isEmpty());
-        if (chatDeviceId.isEmpty()) chat.setAlpha(0.55f);
-        chat.setOnClickListener(v -> startTextChat(device));
 
         boolean androidTarget = isAndroidDevice(device);
         TextView remoteTitle = text(androidTarget ? "手机协助" : "远程桌面", 14, TEXT);
@@ -434,7 +418,7 @@ public final class MainActivity extends Activity {
         remote.setEnabled(!remoteDeviceId.isEmpty() && online && remoteReady);
         if (!online || !remoteReady) {
             remote.setAlpha(0.55f);
-            remote.setText(!online ? "设备离线，暂时无法连接" : "目标设备尚未启用远程组件");
+            remote.setText(!online ? "设备离线，暂时无法连接" : "远程组件正在自动配置，请稍候");
         }
         remote.setOnClickListener(v -> { if (androidTarget) startAndroidRemoteSession(device); else startRemoteSession(device, true); });
 
@@ -471,6 +455,12 @@ public final class MainActivity extends Activity {
                     intent.putExtra("deviceName", device.optString("name", "远程电脑"));
                     intent.putExtra("deviceId", device.optString("id", ""));
                     intent.putExtra("allowFiles", allowFiles);
+                    JSONArray capabilities = json.optJSONArray("capabilities");
+                    boolean filesCapability = false;
+                    if (capabilities != null) for (int i = 0; i < capabilities.length(); i++) {
+                        if ("files".equalsIgnoreCase(capabilities.optString(i))) filesCapability = true;
+                    }
+                    intent.putExtra("filesCapability", filesCapability);
                     startActivity(intent);
                 });
             } catch (Exception e) { runOnUiThread(() -> Toast.makeText(this, safeMessage(e), Toast.LENGTH_LONG).show()); }
@@ -521,26 +511,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void startTextChat(JSONObject device) {
-        String deviceId = device.optString("id", "");
-        if (deviceId.isEmpty()) {
-            Toast.makeText(this, "设备标识缺失", Toast.LENGTH_LONG).show();
-            return;
-        }
-        String deviceName = device.optString("name", "这台电脑").trim();
-        Intent intent = new Intent(this, CodexActivity.class);
-        intent.putExtra("deviceId", deviceId);
-        intent.putExtra("deviceName", deviceName.isEmpty() ? "这台电脑" : deviceName);
-        startActivity(intent);
-    }
-
-    private void openChatThread(String threadId, String title, String deviceId) {
-        Intent intent = new Intent(this, ChatActivity.class);
-        intent.putExtra("threadId", threadId);
-        intent.putExtra("title", title);
-        intent.putExtra("deviceId", deviceId);
-        startActivity(intent);
-    }
     private void requestPairingCode(String id) {
         Toast.makeText(this, "正在生成配对码…", Toast.LENGTH_SHORT).show();
         io.execute(() -> {
@@ -647,109 +617,6 @@ public final class MainActivity extends Activity {
                     } catch (Exception e) { runOnUiThread(() -> Toast.makeText(this, safeMessage(e), Toast.LENGTH_LONG).show()); }
                 })).show();
     }
-
-    private void renderSessions() {
-        int generation = ++chatListGeneration;
-        LinearLayout page = pageShell("AI 对话", "连接授权电脑上的 Codex 或 DeepSeek Harness。");
-        LinearLayout holder = new LinearLayout(this);
-        holder.setOrientation(LinearLayout.VERTICAL);
-        page.addView(holder, new LinearLayout.LayoutParams(MATCH, WRAP));
-        loadChatThreads(holder, generation);
-        TextView devicesButton = button("查看设备", false);
-        devicesButton.setOnClickListener(v -> switchTab(0));
-        page.addView(devicesButton, marginParams(12));
-    }
-
-    private void loadChatThreads(LinearLayout holder, int generation) {
-        holder.removeAllViews();
-        LinearLayout loading = card();
-        loading.setGravity(Gravity.CENTER);
-        loading.setPadding(dp(18), dp(24), dp(18), dp(24));
-        ProgressBar progress = new ProgressBar(this);
-        progress.setIndeterminate(true);
-        loading.addView(progress, new LinearLayout.LayoutParams(dp(28), dp(28)));
-        TextView loadingText = text("正在加载 AI 对话…", 10, MUTED);
-        loadingText.setPadding(0, dp(10), 0, 0);
-        loading.addView(loadingText);
-        holder.addView(loading);
-        io.execute(() -> {
-            try {
-                ArchApi.Result result = api.listChatThreads();
-                if (!result.ok()) throw new IllegalStateException(result.errorMessage);
-                JSONArray threads = ArchApi.array(result, "threads");
-                runOnUiThread(() -> {
-                    if (tab != 1 || generation != chatListGeneration || isFinishing() || isDestroyed()) return;
-                    renderChatThreads(holder, generation, threads);
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (tab != 1 || generation != chatListGeneration || isFinishing() || isDestroyed()) return;
-                    showChatThreadsError(holder, generation, safeMessage(e));
-                });
-            }
-        });
-    }
-
-    private void renderChatThreads(LinearLayout holder, int generation, JSONArray threads) {
-        holder.removeAllViews();
-        if (threads == null || threads.length() == 0) {
-            holder.addView(emptyState("还没有 AI 对话", "在设备详情中选择“开始 AI 对话”，服务器会把会话记录同步到这里。"));
-            TextView devicesButton = button("选择设备", false);
-            devicesButton.setOnClickListener(v -> switchTab(0));
-            holder.addView(devicesButton, marginParams(12));
-            return;
-        }
-        for (int i = 0; i < threads.length(); i++) {
-            JSONObject thread = threads.optJSONObject(i);
-            if (thread == null) continue;
-            String threadId = thread.optString("id", thread.optString("threadId", ""));
-            if (threadId.isEmpty()) continue;
-            String title = thread.optString("title", thread.optString("name", "AI 对话"));
-            String deviceName = thread.optString("deviceName", thread.optString("deviceHostname", ""));
-            String last = thread.optString("preview", thread.optString("lastMessageText", thread.optString("lastMessage", "")));
-            String updated = thread.optString("updatedAt", thread.optString("lastMessageAt", ""));
-            LinearLayout card = card();
-            card.setClickable(true);
-            card.setFocusable(true);
-            TextView titleView = text(title, 14, TEXT);
-            titleView.setTypeface(Typeface.DEFAULT_BOLD);
-            titleView.setSingleLine(true);
-            titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            card.addView(titleView);
-            if (!deviceName.isEmpty()) {
-                TextView device = text(deviceName, 9, SUBTLE);
-                device.setPadding(0, dp(4), 0, 0);
-                card.addView(device);
-            }
-            TextView preview = text(last.isEmpty() ? "还没有消息" : last, 10, last.isEmpty() ? SUBTLE : MUTED);
-            preview.setMaxLines(2);
-            preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            preview.setPadding(0, dp(8), 0, 0);
-            card.addView(preview);
-            if (!updated.isEmpty()) {
-                TextView time = text(relativeTime(updated), 9, SUBTLE);
-                time.setPadding(0, dp(7), 0, 0);
-                card.addView(time);
-            }
-            final String finalId = threadId;
-            final String finalTitle = title;
-            final String finalDeviceId = thread.optString("deviceId", "");
-            card.setOnClickListener(v -> openChatThread(finalId, finalTitle, finalDeviceId));
-            holder.addView(card, marginParams(12));
-        }
-        if (holder.getChildCount() == 0) {
-            showChatThreadsError(holder, generation, "服务器返回的会话记录缺少有效标识");
-        }
-    }
-
-    private void showChatThreadsError(LinearLayout holder, int generation, String message) {
-        holder.removeAllViews();
-        holder.addView(emptyState("无法加载 AI 对话", message));
-        TextView retry = button("重试", false);
-        retry.setOnClickListener(v -> loadChatThreads(holder, generation));
-        holder.addView(retry, marginParams(12));
-    }
-
 
     private void renderAccount() {
         LinearLayout page = pageShell("账户中心", "管理登录身份、账户安全与客户端。");
@@ -1194,7 +1061,6 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        chatListGeneration++;
         io.shutdownNow();
         if (api != null) api.dispose();
         super.onDestroy();

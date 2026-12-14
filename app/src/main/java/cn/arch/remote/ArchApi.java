@@ -89,68 +89,21 @@ final class ArchApi {
     }
     Result deleteDevice(String id) throws Exception { return request("DELETE", "/api/devices/" + id, null); }
     Result pairingCode(String id) throws Exception { return request("POST", "/api/devices/" + id + "/pairing", new JSONObject()); }
-    Result createChatThread(String deviceId, String title) throws Exception {
-        return createChatThread(deviceId, title, false, null, null, null);
-    }
-
-    Result createChatThread(String deviceId, String title, boolean newThread, String projectId,
-                            String projectName, String cwd) throws Exception {
-        JSONObject body = new JSONObject();
-        body.put("title", title == null ? "" : title.trim());
-        if (newThread) body.put("newThread", true);
-        if (projectId != null && !projectId.isBlank()) body.put("projectId", projectId);
-        if (projectName != null && !projectName.isBlank()) body.put("projectName", projectName);
-        if (cwd != null && !cwd.isBlank()) body.put("cwd", cwd);
-        return request("POST", "/api/devices/" + pathId(deviceId) + "/chat/thread", body);
-    }
-
-    Result listChatThreads() throws Exception { return request("GET", "/api/chat/threads", null); }
-
-    Result codexWorkspace(String deviceId) throws Exception {
-        return request("GET", "/api/devices/" + pathId(deviceId) + "/codex", null);
-    }
-
-    Result readChat(String threadId, long afterSeq) throws Exception {
-        return request("GET", "/api/chat/threads/" + pathId(threadId) + "?after=" + Math.max(0L, afterSeq), null);
-    }
-
-    Result syncChatThread(String threadId) throws Exception {
-        return request("POST", "/api/chat/threads/" + pathId(threadId) + "/sync", new JSONObject());
-    }
-
-    Result sendChatMessage(String threadId, String text) throws Exception {
-        JSONObject body = new JSONObject();
-        body.put("text", text == null ? "" : text);
-        return request("POST", "/api/chat/threads/" + pathId(threadId) + "/messages", body);
-    }
-
-    Result archiveChatThread(String threadId) throws Exception {
-        return request("POST", "/api/chat/threads/" + pathId(threadId) + "/archive", new JSONObject());
-    }
-
-    Result unarchiveChatThread(String threadId) throws Exception {
-        return request("POST", "/api/chat/threads/" + pathId(threadId) + "/unarchive", new JSONObject());
-    }
-
-    Result deleteChatThread(String threadId) throws Exception {
-        return request("DELETE", "/api/chat/threads/" + pathId(threadId), null);
-    }
-
-    Result decideApproval(String threadId, long eventSeq, boolean allow) throws Exception {
-        JSONObject body = new JSONObject();
-        body.put("eventSeq", eventSeq);
-        body.put("decision", allow ? "allow" : "deny");
-        return request("POST", "/api/chat/threads/" + pathId(threadId) + "/approval", body);
-    }
-
     private static String pathId(String value) {
         if (value == null || value.isBlank() || value.length() > 160 || value.contains("..")) {
             throw new IllegalArgumentException("无效的资源标识");
         }
         return Uri.encode(value, "");
     }
+    Result extendRemoteSession(String sessionId) throws Exception {
+        return request("POST", "/api/remote-sessions/" + pathId(sessionId) + "/extend", new JSONObject());
+    }
     Result createRemoteSession(String id, boolean allowFiles, boolean viewOnly) throws Exception {
+        return createRemoteSession(id, allowFiles, viewOnly, "desktop");
+    }
+    Result createRemoteSession(String id, boolean allowFiles, boolean viewOnly, String initialMode) throws Exception {
         JSONObject body = new JSONObject(); body.put("allowFiles", allowFiles); body.put("viewOnly", viewOnly);
+        body.put("initialMode", "files".equals(initialMode) && allowFiles ? "files" : "desktop");
         return request("POST", "/api/devices/" + id + "/remote-session", body);
     }
     Result closeRemoteSession(String sessionId) throws Exception { return request("POST", "/api/remote-sessions/" + sessionId + "/close", new JSONObject()); }
@@ -206,6 +159,10 @@ final class ArchApi {
 
     Result closeAndroidTarget(String id) throws Exception {
         return deviceRequest("POST", "/api/agent/android-remote/" + pathId(id) + "/close", new JSONObject());
+    }
+
+    Result refreshAndroidTargetToken(String id) throws Exception {
+        return deviceRequest("POST", "/api/agent/android-remote/" + pathId(id) + "/token", new JSONObject());
     }
 
     Result requestAndroidRemote(String deviceId) throws Exception {

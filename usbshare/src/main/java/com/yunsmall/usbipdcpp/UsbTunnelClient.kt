@@ -20,9 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -57,6 +57,7 @@ class UsbTunnelClient(
     private var controlSocket: WebSocket? = null
     private var lastBoundCount = 0
     private var lastDevices: String = ""
+    @Volatile private var relayToken: String = config.token
 
     private val callsign = config.callsign.trim().ifBlank { clientId }
     private val normalizedHost = config.host.trim().removePrefix("wss://").removePrefix("ws://").substringBefore("/").trimEnd('.')
@@ -122,7 +123,7 @@ class UsbTunnelClient(
         reconnectScheduled.set(false)
         onLog("连接中继：$reason")
         val url = "${endpoint}/arch-usb/control"
-        val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.token}").build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $relayToken").build()
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (!running.get()) {
@@ -185,6 +186,7 @@ class UsbTunnelClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (controlSocket === webSocket) controlSocket = null
                 if (running.get()) {
+                    if (response?.code == 401) refreshRelayToken()
                     onLog("中继连接失败：${t.message ?: t.javaClass.simpleName}")
                     scheduleReconnect(t.message ?: "网络错误")
                 }
@@ -197,12 +199,21 @@ class UsbTunnelClient(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (controlSocket === webSocket) controlSocket = null
                 if (running.get()) {
+                    if (code == 4401 || code == 4003) refreshRelayToken()
                     onLog("中继连接关闭：$code ${reason}")
                     scheduleReconnect(if (reason.isBlank()) "连接关闭" else reason)
                 }
             }
         }
         controlSocket = httpClient.newWebSocket(request, listener)
+    }
+
+    private fun refreshRelayToken(): Boolean {
+        val next = RelayTokenProvider.refresh() ?: return false
+        if (next == relayToken) return false
+        relayToken = next
+        onLog("已刷新 USB 共享授权票据")
+        return true
     }
 
     private fun scheduleReconnect(reason: String) {
@@ -315,21 +326,23 @@ class UsbTunnelClient(
                 socket = s
                 val out = s.getOutputStream()
                 val input = s.getInputStream()
-                val writer = scope.launch {
-                    for (message in incoming) {
-                        out.write(message.toByteArray())
-                        out.flush()
+                coroutineScope {
+                    val writer = launch {
+                        for (message in incoming) {
+                            out.write(message.toByteArray())
+                            out.flush()
+                        }
                     }
-                }
-                val reader = scope.launch {
-                    val buffer = ByteArray(65536)
-                    while (!closed.get()) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        if (n > 0 && !ws.send(ByteString.of(*buffer.copyOf(n)))) break
+                    val reader = launch {
+                        val buffer = ByteArray(65536)
+                        while (!closed.get()) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            if (n > 0 && !ws.send(ByteString.of(*buffer.copyOf(n)))) break
+                        }
                     }
+                    try { reader.join() } finally { writer.cancel() }
                 }
-                listOf(writer, reader).joinAll()
             } catch (e: Exception) {
                 if (!closed.get()) onLog("本地 USB/IP 数据流失败：${e.message}")
             } finally {
